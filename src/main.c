@@ -26,7 +26,7 @@
 #include "imu.h"
 #include "video.h"
 
-#define VERSION "0.2.0"
+#define VERSION "0.3.0"
 #define PI 3.14159265f
 #define RAD (PI / 180)
 
@@ -70,9 +70,13 @@ static inline float bilerp8(const uint8_t *p, int w, int h, float x, float y) {
 }
 
 // Renders the window into rgba (W x H, rows bottom first). World: +y zenith, -z front, +x the audience's right,
-// as in the dome piece's shader. yaw turns right from the front, pitch looks up from the horizon.
-static void render_view(const uint8_t *yuv, int vw, int vh, float yaw, float pitch, float hfov, unsigned char *rgba) {
+// as in the dome piece's shader. yaw turns right from the front, pitch looks up from the horizon (of the room).
+// tilt: how far the dome leans forward, as theatres hang them: 0 a planetarium (zenith overhead), 30 a typical
+// tilted dome, 90 a flying theatre (zenith straight ahead, the domemaster's front edge down at the floor).
+static void render_view(const uint8_t *yuv, int vw, int vh, float yaw, float pitch, float tilt, float hfov,
+                        unsigned char *rgba) {
   if (hfov != rays_fov) make_rays(hfov);
+  const float ct = cosf(tilt * RAD), st = sinf(tilt * RAD);
   const float cy = cosf(yaw * RAD), sy = sinf(yaw * RAD), cp = cosf(pitch * RAD), sp = sinf(pitch * RAD);
   const float f[3] = { sy * cp, sp, -cy * cp };       // forward
   const float r[3] = { cy, 0, sy };                    // right
@@ -85,13 +89,15 @@ static void render_view(const uint8_t *yuv, int vw, int vh, float yaw, float pit
     for (int x = 0; x < W; x++) {
       const int i = y * W + x;
       const float dx = rx[i] * r[0] + ry[i] * u[0] + rz[i] * f[0];
-      const float dy = rx[i] * r[1] + ry[i] * u[1] + rz[i] * f[1];
-      const float dz = rx[i] * r[2] + ry[i] * u[2] + rz[i] * f[2];
+      const float wy = rx[i] * r[1] + ry[i] * u[1] + rz[i] * f[1];
+      const float wz = rx[i] * r[2] + ry[i] * u[2] + rz[i] * f[2];
+      // Room to dome: turn about the left-right axis by the tilt, so the leaning zenith becomes the dome's +y.
+      const float dy = wy * ct - wz * st, dz = wy * st + wz * ct;
       unsigned char *o = row + 4 * x;
       o[3] = 255;
       // Equidistant fisheye: distance from the centre is proportional to the angle from the zenith.
       const float theta = acosf(dy < -1 ? -1 : dy > 1 ? 1 : dy), rr = theta * (2 / PI);
-      if (rr >= 1) {   // below the springline: the dark floor of the theatre, a little lighter near the edge
+      if (rr >= 1) {   // past the springline: the dark theatre around the dome, a little lighter near the edge
         const float g = 10 * expf(-(rr - 1) * 30);
         o[0] = o[1] = o[2] = (unsigned char)g;
         continue;
@@ -150,13 +156,37 @@ static void write_ppm(const char *dir, int n, const unsigned char *rgba) {
   fclose(f);
 }
 
+// Dome tilt presets for T, and the last one chosen (kept between runs).
+static const struct { float deg; const char *name; } TILTS[] = {
+  { 0, "PLANETARIUM 0" }, { 15, "TILTED 15" }, { 30, "TILTED 30" }, { 90, "FLYING THEATRE 90" },
+};
+#define NTILTS ((int)(sizeof TILTS / sizeof *TILTS))
+
+static void tilt_path(char *out, size_t n) {
+  const char *h = getenv("HOME");
+  snprintf(out, n, "%s/.config/dome-zero-tilt", h ? h : "/tmp");
+}
+static float load_tilt(void) {
+  char p[600]; tilt_path(p, sizeof p);
+  FILE *f = fopen(p, "r"); float t = 0;
+  if (f) { if (fscanf(f, "%f", &t) != 1) t = 0; fclose(f); }
+  return t;
+}
+static void save_tilt(float t) {
+  char p[600]; tilt_path(p, sizeof p);
+  FILE *f = fopen(p, "w");
+  if (f) { fprintf(f, "%g\n", t); fclose(f); }
+}
+// Where an audience naturally looks in a dome with this tilt: up into a flat dome, straight ahead in a flying theatre.
+static float rest_pitch(float tilt) { return 25 * (1 - tilt / 90); }
+
 static float wrap180(float a) { while (a > 180) a -= 360; while (a < -180) a += 360; return a; }
 
 // ------------------------------------------------------------------------------------------------ main
 int main(int argc, char **argv) {
   const char *movie = NULL, *fb_path = "/dev/fb_lcd", *kbd_path = NULL, *out_dir = NULL, *stream_url = NULL;
   int rotate = -1, swap = 0, fps = 30, audio = 1, frames_max = 0, every = 1, stream_scale = 1, record = 0;
-  float fov = 60, yaw = 0, pitch = 25, start = 0;
+  float fov = 60, yaw = 0, pitch = 25, start = 0, tilt = -1;
   int view_arg = 0, auto_arg = -1, gyro_arg = 1;
   const char *imu_map = getenv("DOME_IMU_MAP");
   for (int i = 1; i < argc; i++) {
@@ -164,6 +194,7 @@ int main(int argc, char **argv) {
     if (!strcmp(a, "--no-audio")) audio = 0;
     else if (!strcmp(a, "--fov") && v) fov = atof(argv[++i]);
     else if (!strcmp(a, "--view") && v) { sscanf(argv[++i], "%f,%f", &yaw, &pitch); view_arg = 1; }
+    else if (!strcmp(a, "--tilt") && v) tilt = atof(argv[++i]);
     else if (!strcmp(a, "--auto")) auto_arg = 1;
     else if (!strcmp(a, "--no-gyro")) gyro_arg = 0;
     else if (!strcmp(a, "--imu-map") && v) imu_map = argv[++i];
@@ -182,7 +213,7 @@ int main(int argc, char **argv) {
     else if (!strcmp(a, "--every") && v) every = atoi(argv[++i]);
     else if (a[0] != '-' && !movie) movie = a;
     else {
-      fprintf(stderr, "usage: dome-zero [MOVIE] [--no-audio] [--fov DEG] [--view YAW,PITCH] [--auto|--no-auto] [--start S] [--fps N]\n"
+      fprintf(stderr, "usage: dome-zero [MOVIE] [--no-audio] [--fov DEG] [--view YAW,PITCH] [--tilt DEG] [--auto|--no-auto] [--start S] [--fps N]\n"
                       "                 [--no-gyro] [--imu-map x,y,z] [--fb PATH] [--rotate 0|90|180|270] [--swap] [--kbd DEVICE]\n"
                       "                 [--stream URL [--stream-scale N]] [--record] [--out DIR --frames N [--every K]]\n");
       return 2;
@@ -190,7 +221,12 @@ int main(int argc, char **argv) {
   }
   if (fps < 5) fps = 5;
   if (every < 1) every = 1;
-  const float fov0 = fov, yaw0 = yaw, pitch0 = pitch;
+  if (tilt < 0) tilt = out_dir ? 0 : load_tilt();   // headless runs don't depend on what the device last used
+  else if (!out_dir) save_tilt(tilt);
+  if (tilt > 90) tilt = 90;
+  if (!view_arg) pitch = rest_pitch(tilt);
+  const float fov0 = fov, yaw0 = yaw;
+  float pitch0 = pitch;
   signal(SIGINT, on_signal); signal(SIGTERM, on_signal); signal(SIGHUP, on_signal); signal(SIGPIPE, SIG_IGN);
 
   const int headless = out_dir != NULL;
@@ -263,6 +299,17 @@ int main(int argc, char **argv) {
           gyro = !gyro;
           if (gyro) { yaw_off = 0; pitch_off = 0; gyro_zeroed = 0; }
           snprintf(flash, sizeof flash, "GYRO %s", gyro ? "ON" : "OFF"); flash_until = t + 1.5; break;
+        case KEY_T: {   // next dome tilt preset
+          int k = 0;
+          while (k < NTILTS && TILTS[k].deg <= tilt + 0.5f) k++;
+          k %= NTILTS;
+          tilt = TILTS[k].deg;
+          save_tilt(tilt);
+          pitch0 = rest_pitch(tilt);
+          if (!gyro) pitch = pitch0;
+          snprintf(flash, sizeof flash, "%s", TILTS[k].name); flash_until = t + 2; last_touch = t;
+          break;
+        }
         case KEY_A: autolook = !autolook; snprintf(flash, sizeof flash, "AUTO LOOK %s", autolook ? "ON" : "OFF"); flash_until = t + 1.5; break;
         case KEY_D: info = !info; break;
         case KEY_SPACE:
@@ -311,18 +358,19 @@ int main(int argc, char **argv) {
     if (autolook && !gyro && t - last_touch > 6) {
       auto_phase += dt;
       yaw += 5 * dt;
-      const float target = 35 + 25 * sinf(auto_phase * 0.11f);
+      const float target = rest_pitch(tilt) + 10 * (1 - tilt / 90) + 25 * sinf(auto_phase * 0.11f);
       pitch += (target - pitch) * (1 - expf(-dt * 0.3f));
     }
     if (pitch > 90) pitch = 90;
-    if (pitch < -20) pitch = -20;
+    const float low = -20 - tilt;   // a tilted dome comes down in front of you
+    if (pitch < (low < -90 ? -90 : low)) pitch = low < -90 ? -90 : low;
     if (fov < 20) fov = 20;
     if (fov > 150) fov = 150;
     yaw = wrap180(yaw);
 
     if (video_ended(vid)) video_start(vid, 0);   // loop
     const uint8_t *yuv = video_frame(vid);
-    if (yuv) render_view(yuv, video_w(vid), video_h(vid), yaw, pitch, fov, rgba);
+    if (yuv) render_view(yuv, video_w(vid), video_h(vid), yaw, pitch, tilt, fov, rgba);
 
     // Out to files and the network: the clean picture, before the labels.
     if (snap) {
@@ -350,7 +398,7 @@ int main(int argc, char **argv) {
       clock_str(a, sizeof a, video_pos(vid)); clock_str(b, sizeof b, video_duration(vid));
       snprintf(line, sizeof line, "%s / %s  %s DECODE", a, b, video_decoder(vid));
       font_draw(shown, W, H, 4, 4, line, 1, 235, 235, 235);
-      snprintf(line, sizeof line, "YAW %.0f PITCH %.0f FOV %.0f%s%s KEY %d %s", yaw, pitch, fov,
+      snprintf(line, sizeof line, "YAW %.0f PITCH %.0f FOV %.0f TILT %.0f%s%s KEY %d %s", yaw, pitch, fov, tilt,
                gyro ? " GYRO" : "", autolook && !gyro ? " AUTO" : "", last_key, VERSION);
       font_draw(shown, W, H, 4, 14, line, 1, 200, 200, 200);
       if (imu) {   // raw device-axis readings, for checking --imu-map

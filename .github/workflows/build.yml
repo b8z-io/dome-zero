@@ -28,6 +28,7 @@ jobs:
           for v in 0,10 90,10 180,10 0,90; do
             mkdir -p "test/$v" && ./dome-zero test/chart.mp4 --view $v --fov 70 --out "test/$v" --frames 10 --every 9
           done
+          mkdir -p test/tilt90 && ./dome-zero test/chart.mp4 --tilt 90 --view 0,0 --fov 70 --out test/tilt90 --frames 10 --every 9
           ls -R test | head -40
           make clean
 

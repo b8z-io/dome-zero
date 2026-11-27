@@ -28,6 +28,15 @@ press **R**) is the front.
 **Space** pause · **B** / **N** back / forward 10 s · **S** snapshot · **V** record · **D** info · **Q** or **Esc**
 quit.
 
+**Dome tilt:** **T** steps through how the dome is hung, and the choice is kept for next time:
+
+- **0°, a planetarium:** the zenith is straight overhead.
+- **15° and 30°, tilted domes:** the dome leans forward, so the action sits lower in front of you.
+- **90°, a flying theatre:** the zenith is straight ahead, and the domemaster's front edge comes down to the floor.
+
+`--tilt DEG` sets any angle. The gyro still follows the real room: look straight ahead in a flying theatre and
+you're looking at the middle of the picture.
+
 ## Install
 
 On the CardputerZero:
