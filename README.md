@@ -13,6 +13,16 @@ about attention, but it plays any domemaster.
 Built with [Claude](https://claude.ai) (Anthropic's AI): I came up with it, directed it and tested it on the
 hardware; Claude wrote most of the code.
 
+![The whole domemaster with Dome Zero's window outlined, beside what the CardputerZero shows](docs/media/explained.webp)
+
+*Left: one frame of Another Distraction as a domemaster, the whole dome. Right: what the CardputerZero shows when
+you point it at the outlined part.*
+
+![Four Dome Zero screenshots: a green comet, the supernova ring, Jack London's Credo, and a flying-theatre view](docs/media/stills.webp)
+
+*Screenshots of the 320x170 screen, scaled up 4x: a comet breaking away, the supernova, Jack London's Credo
+across the dome, and the same comet with the dome tilted to 90 degrees like a flying theatre.*
+
 ![Four views of the test chart](docs/media/chart-views.png)
 
 *The test chart (`tools/test_dome.py`) seen looking forward, right, back and straight up.*
