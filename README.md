@@ -20,8 +20,9 @@ hardware; Claude wrote most of the code.
 ## Controls
 
 **Hold it up and look around:** with the motion sensor (BMI270), the window follows the device. Tilt it up to
-look up at the zenith, turn round to see the back of the dome. Wherever it points when it starts (or when you
-press **R**) is the front.
+look up at the zenith, turn round to see the back of the dome. Wherever it points when it starts is the front. When
+someone new takes it, sitting a different way, they point it ahead of them and press **R**: that becomes the front
+(*FRONT IS HERE*). Up and down always follow gravity.
 
 **Fn + F / Z / X / C** (the arrows; F Z X C work on their own too) nudge the view, or steer it with the gyro off ·
 **I** / **O** zoom in / out · **G** gyro on/off · **R** reset the view · **A** auto look-around (gyro off) ·

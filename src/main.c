@@ -26,7 +26,7 @@
 #include "imu.h"
 #include "video.h"
 
-#define VERSION "0.3.0"
+#define VERSION "0.3.1"
 #define PI 3.14159265f
 #define RAD (PI / 180)
 
@@ -293,7 +293,7 @@ int main(int argc, char **argv) {
         case KEY_R:
           yaw = yaw0; pitch = pitch0; fov = fov0; last_touch = t;
           yaw_off = 0; pitch_off = 0; gyro_zeroed = 0;   // with the gyro: wherever it points now is the front
-          snprintf(flash, sizeof flash, "VIEW RESET"); flash_until = t + 1.5; break;
+          snprintf(flash, sizeof flash, "%s", gyro ? "FRONT IS HERE" : "VIEW RESET"); flash_until = t + 1.5; break;
         case KEY_G:
           if (!imu) { snprintf(flash, sizeof flash, "NO MOTION SENSOR"); flash_until = t + 1.5; break; }
           gyro = !gyro;
