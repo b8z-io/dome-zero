@@ -8,7 +8,7 @@ cd "$(dirname "$0")"
 APP=/usr/share/APPLaunch
 
 need=""
-for p in ffmpeg libgomp1; do dpkg -s "$p" >/dev/null 2>&1 || need="$need $p"; done
+for p in ffmpeg libgomp1 libasound2; do dpkg -s "$p" >/dev/null 2>&1 || need="$need $p"; done
 if [ -n "$need" ]; then
   echo "installing:$need"
   apt-get update -q && apt-get install -y -q --no-install-recommends $need

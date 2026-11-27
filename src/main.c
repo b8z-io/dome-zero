@@ -6,9 +6,10 @@
 //             [--fb /dev/fb_lcd] [--rotate 0|90|180|270] [--swap] [--kbd DEVICE]
 //             [--stream URL [--stream-scale N]] [--record] [--out DIR --frames N [--every K]]
 //
-// MOVIE defaults to the first .mp4 in ~/Videos/dome/. Keys: arrows (or ; , . /) look around, = and - zoom,
-// R reset the view, A auto look-around, space pause, B / N back / forward 10 s, S snapshot, V record,
-// D info, Q or Esc quit.
+// MOVIE defaults to the first .mp4 in ~/Videos/dome/. With the motion sensor, the view follows the device: hold it
+// up and look around. Keys: Fn + F/Z/X/C (arrows; F Z X C on their own too) look around, I / O zoom in / out,
+// G gyro on/off, R reset the view, A auto look-around (gyro off), space pause, B / N back / forward 10 s,
+// S snapshot, V record, D info, Q or Esc quit. --imu-map sets how the sensor's axes sit (see imu.h).
 #include <dirent.h>
 #include <linux/input.h>
 #include <math.h>
@@ -22,9 +23,10 @@
 #include "capture.h"
 #include "device.h"
 #include "font.h"
+#include "imu.h"
 #include "video.h"
 
-#define VERSION "0.1.0"
+#define VERSION "0.2.0"
 #define PI 3.14159265f
 #define RAD (PI / 180)
 
@@ -155,13 +157,16 @@ int main(int argc, char **argv) {
   const char *movie = NULL, *fb_path = "/dev/fb_lcd", *kbd_path = NULL, *out_dir = NULL, *stream_url = NULL;
   int rotate = -1, swap = 0, fps = 30, audio = 1, frames_max = 0, every = 1, stream_scale = 1, record = 0;
   float fov = 60, yaw = 0, pitch = 25, start = 0;
-  int view_arg = 0, auto_arg = -1;
+  int view_arg = 0, auto_arg = -1, gyro_arg = 1;
+  const char *imu_map = getenv("DOME_IMU_MAP");
   for (int i = 1; i < argc; i++) {
     const char *a = argv[i], *v = i + 1 < argc ? argv[i + 1] : NULL;
     if (!strcmp(a, "--no-audio")) audio = 0;
     else if (!strcmp(a, "--fov") && v) fov = atof(argv[++i]);
     else if (!strcmp(a, "--view") && v) { sscanf(argv[++i], "%f,%f", &yaw, &pitch); view_arg = 1; }
     else if (!strcmp(a, "--auto")) auto_arg = 1;
+    else if (!strcmp(a, "--no-gyro")) gyro_arg = 0;
+    else if (!strcmp(a, "--imu-map") && v) imu_map = argv[++i];
     else if (!strcmp(a, "--no-auto")) auto_arg = 0;
     else if (!strcmp(a, "--start") && v) start = atof(argv[++i]);
     else if (!strcmp(a, "--fps") && v) fps = atoi(argv[++i]);
@@ -178,7 +183,7 @@ int main(int argc, char **argv) {
     else if (a[0] != '-' && !movie) movie = a;
     else {
       fprintf(stderr, "usage: dome-zero [MOVIE] [--no-audio] [--fov DEG] [--view YAW,PITCH] [--auto|--no-auto] [--start S] [--fps N]\n"
-                      "                 [--fb PATH] [--rotate 0|90|180|270] [--swap] [--kbd DEVICE]\n"
+                      "                 [--no-gyro] [--imu-map x,y,z] [--fb PATH] [--rotate 0|90|180|270] [--swap] [--kbd DEVICE]\n"
                       "                 [--stream URL [--stream-scale N]] [--record] [--out DIR --frames N [--every K]]\n");
       return 2;
     }
@@ -216,6 +221,11 @@ int main(int argc, char **argv) {
   }
   fprintf(stderr, "dome-zero %s: %s, %dx%d, %.0f s\n", VERSION, path, video_w(vid), video_h(vid), video_duration(vid));
   video_start(vid, start);
+  Imu *imu = headless ? NULL : imu_open(imu_map ? imu_map : "x,y,z");
+  int gyro = imu && gyro_arg;
+  float gyro_yaw0 = 0, yaw_off = yaw, pitch_off = 0, gyro_yaw = 0, gyro_pitch = 0;
+  int gyro_zeroed = 0, last_key = 0;
+  if (imu) fprintf(stderr, "dome-zero: motion sensor found (map %s)%s\n", imu_map ? imu_map : "x,y,z", gyro ? "" : ", gyro off");
 
   Encoder rec = { 0 }, live = { 0 };
   char out_path[400];
@@ -242,8 +252,17 @@ int main(int argc, char **argv) {
       if (ev.type != EV_KEY || ev.code > KEY_MAX) continue;
       held[ev.code] = ev.value != 0;
       if (ev.value != 1) continue;
+      last_key = ev.code;
       switch (ev.code) {
-        case KEY_R: yaw = yaw0; pitch = pitch0; fov = fov0; last_touch = t; snprintf(flash, sizeof flash, "VIEW RESET"); flash_until = t + 1.5; break;
+        case KEY_R:
+          yaw = yaw0; pitch = pitch0; fov = fov0; last_touch = t;
+          yaw_off = 0; pitch_off = 0; gyro_zeroed = 0;   // with the gyro: wherever it points now is the front
+          snprintf(flash, sizeof flash, "VIEW RESET"); flash_until = t + 1.5; break;
+        case KEY_G:
+          if (!imu) { snprintf(flash, sizeof flash, "NO MOTION SENSOR"); flash_until = t + 1.5; break; }
+          gyro = !gyro;
+          if (gyro) { yaw_off = 0; pitch_off = 0; gyro_zeroed = 0; }
+          snprintf(flash, sizeof flash, "GYRO %s", gyro ? "ON" : "OFF"); flash_until = t + 1.5; break;
         case KEY_A: autolook = !autolook; snprintf(flash, sizeof flash, "AUTO LOOK %s", autolook ? "ON" : "OFF"); flash_until = t + 1.5; break;
         case KEY_D: info = !info; break;
         case KEY_SPACE:
@@ -269,17 +288,27 @@ int main(int argc, char **argv) {
       }
     }
 
-    // Look around: held keys turn the view; = and - zoom.
-    const int l = held[KEY_LEFT] || held[KEY_COMMA], rt = held[KEY_RIGHT] || held[KEY_SLASH];
-    const int up = held[KEY_UP] || held[KEY_SEMICOLON], dn = held[KEY_DOWN] || held[KEY_DOT];
-    const int zi = held[KEY_EQUAL] || held[KEY_KPPLUS], zo = held[KEY_MINUS] || held[KEY_KPMINUS];
+    // Look around: held keys turn the view (the Cardputer's arrows are Fn + F, Z, X, C); I and O zoom.
+    const int l = held[KEY_LEFT] || held[KEY_Z] || held[KEY_COMMA], rt = held[KEY_RIGHT] || held[KEY_C] || held[KEY_SLASH];
+    const int up = held[KEY_UP] || held[KEY_F] || held[KEY_SEMICOLON], dn = held[KEY_DOWN] || held[KEY_X] || held[KEY_DOT];
+    const int zi = held[KEY_I] || held[KEY_EQUAL] || held[KEY_KPPLUS], zo = held[KEY_O] || held[KEY_MINUS] || held[KEY_KPMINUS];
     if (l || rt || up || dn || zi || zo) last_touch = t;
     const float speed = fov / 60;   // slower when zoomed in
-    yaw += (rt - l) * 70 * speed * dt;
-    pitch += (up - dn) * 50 * speed * dt;
     fov *= expf((zo - zi) * 0.8f * dt);
+    if (gyro) {   // the device steers; the keys nudge on top
+      yaw_off += (rt - l) * 70 * speed * dt;
+      pitch_off += (up - dn) * 50 * speed * dt;
+      if (imu_view(imu, &gyro_yaw, &gyro_pitch)) {
+        if (!gyro_zeroed) { gyro_yaw0 = gyro_yaw; gyro_zeroed = 1; }
+        yaw = gyro_yaw - gyro_yaw0 + yaw_off;
+        pitch = gyro_pitch + pitch_off;
+      }
+    } else {
+      yaw += (rt - l) * 70 * speed * dt;
+      pitch += (up - dn) * 50 * speed * dt;
+    }
     // A slow look around when left alone: a lazy turn, gazing up and down.
-    if (autolook && t - last_touch > 6) {
+    if (autolook && !gyro && t - last_touch > 6) {
       auto_phase += dt;
       yaw += 5 * dt;
       const float target = 35 + 25 * sinf(auto_phase * 0.11f);
@@ -321,8 +350,15 @@ int main(int argc, char **argv) {
       clock_str(a, sizeof a, video_pos(vid)); clock_str(b, sizeof b, video_duration(vid));
       snprintf(line, sizeof line, "%s / %s  %s DECODE", a, b, video_decoder(vid));
       font_draw(shown, W, H, 4, 4, line, 1, 235, 235, 235);
-      snprintf(line, sizeof line, "YAW %.0f PITCH %.0f FOV %.0f%s %s", yaw, pitch, fov, autolook ? " AUTO" : "", VERSION);
+      snprintf(line, sizeof line, "YAW %.0f PITCH %.0f FOV %.0f%s%s KEY %d %s", yaw, pitch, fov,
+               gyro ? " GYRO" : "", autolook && !gyro ? " AUTO" : "", last_key, VERSION);
       font_draw(shown, W, H, 4, 14, line, 1, 200, 200, 200);
+      if (imu) {   // raw device-axis readings, for checking --imu-map
+        float ac[3], gy[3];
+        imu_raw(imu, ac, gy);
+        snprintf(line, sizeof line, "ACC %.1f %.1f %.1f  GYR %.0f %.0f %.0f", ac[0], ac[1], ac[2], gy[0], gy[1], gy[2]);
+        font_draw(shown, W, H, 4, 24, line, 1, 200, 200, 200);
+      }
     }
 
     if (headless) {
@@ -339,6 +375,7 @@ int main(int argc, char **argv) {
 
   enc_stop(&rec);
   enc_stop(&live);
+  imu_close(imu);
   video_close(vid);
   if (!headless) display_clear(&disp);
   free(rgba);

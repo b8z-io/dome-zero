@@ -17,11 +17,16 @@ hardware; Claude wrote most of the code.
 
 *The test chart (`tools/test_dome.py`) seen looking forward, right, back and straight up.*
 
-## Keys
+## Controls
 
-**Arrows** (or `;` `,` `.` `/`) look around · **=** / **-** zoom · **R** reset the view · **A** auto look-around
-· **Space** pause · **B** / **N** back / forward 10 s · **S** snapshot · **V** record · **D** info · **Q** or
-**Esc** quit.
+**Hold it up and look around:** with the motion sensor (BMI270), the window follows the device. Tilt it up to
+look up at the zenith, turn round to see the back of the dome. Wherever it points when it starts (or when you
+press **R**) is the front.
+
+**Fn + F / Z / X / C** (the arrows; F Z X C work on their own too) nudge the view, or steer it with the gyro off ·
+**I** / **O** zoom in / out · **G** gyro on/off · **R** reset the view · **A** auto look-around (gyro off) ·
+**Space** pause · **B** / **N** back / forward 10 s · **S** snapshot · **V** record · **D** info · **Q** or **Esc**
+quit.
 
 ## Install
 
@@ -58,7 +63,13 @@ python render.py --range 0 289 --res 1024 --ss 2 --stream dome-1024.mp4 --movie 
 - **`src/video.c`**: ffmpeg decodes the movie, on the Pi's hardware H.264 decoder (`h264_v4l2m2m`) and falling
   back to software if that won't start, into raw YUV420 on a pipe. A thread releases each frame when its time
   comes, so playback runs at the movie's own pace; a second ffmpeg plays the soundtrack to ALSA, started with the
-  first frame so they begin together. Pausing and seeking restart both at the new position.
+  first frame so they begin together. The sound is the clock: ALSA reports exactly how much has reached the
+  speaker, and each frame waits for the sound to get to it, so the two can't drift apart (timing the picture by
+  the system clock lets them creep apart over a few minutes). Pausing and seeking restart both.
+- **`src/imu.c`**: the BMI270's gyro and accelerometer, read through Linux IIO about 200 times a second and fused
+  with a Mahony filter (gravity keeps the tilt honest; turning is the gyro alone, so it can drift slowly). The
+  view is the direction the device's back is facing. `--imu-map` (or `DOME_IMU_MAP`) says how the sensor's axes
+  sit on the board.
 - **`src/main.c`**: for each of the screen's 320x170 pixels, the direction it looks in (from the view's yaw, pitch
   and field of view) becomes a point on the fisheye: distance from the centre is proportional to the angle from the
   zenith (equidistant), and the bottom of the frame is the front, as in the dome piece's own shader. The frame is

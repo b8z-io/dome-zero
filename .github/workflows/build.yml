@@ -22,7 +22,7 @@ jobs:
       - name: Play the test chart headless (desktop)
         run: |
           sudo apt-get update -q
-          sudo apt-get install -y -q ffmpeg python3-numpy python3-pil fonts-dejavu-core
+          sudo apt-get install -y -q ffmpeg libasound2-dev python3-numpy python3-pil fonts-dejavu-core
           make
           mkdir -p test && python3 tools/test_dome.py test/chart.mp4 --seconds 4
           for v in 0,10 90,10 180,10 0,90; do
@@ -37,7 +37,7 @@ jobs:
       - name: Build for arm64 on Debian trixie
         run: |
           docker run --rm --platform linux/arm64 -v "$PWD:/w" -w /w debian:trixie sh -c '
-            apt-get update -q && apt-get install -y -q --no-install-recommends gcc make libc6-dev libgomp1 &&
+            apt-get update -q && apt-get install -y -q --no-install-recommends gcc make libc6-dev libgomp1 libasound2-dev &&
             make CFLAGS="-O2 -mcpu=cortex-a53 -Wall" && ls -la dome-zero'
 
       - name: Package
