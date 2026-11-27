@@ -1,0 +1,7 @@
+[Desktop Entry]
+Name=Dome Zero
+Comment=A window into a fulldome film
+Exec=/usr/share/APPLaunch/bin/dome-zero
+Terminal=false
+Icon=share/images/dome_100.png
+Type=Application

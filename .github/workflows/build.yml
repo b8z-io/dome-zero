@@ -1,0 +1,62 @@
+# Builds Dome Zero, checks it plays the test chart headless, builds for arm64 on Debian trixie (like the
+# CardputerZero's OS) and publishes the "latest" release that package/deploy.sh installs.
+name: build
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Play the test chart headless (desktop)
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q ffmpeg python3-numpy python3-pil fonts-dejavu-core
+          make
+          mkdir -p test && python3 tools/test_dome.py test/chart.mp4 --seconds 4
+          for v in 0,10 90,10 180,10 0,90; do
+            mkdir -p "test/$v" && ./dome-zero test/chart.mp4 --view $v --fov 70 --out "test/$v" --frames 10 --every 9
+          done
+          ls -R test | head -40
+          make clean
+
+      - uses: docker/setup-qemu-action@v4
+        with: { platforms: arm64 }
+
+      - name: Build for arm64 on Debian trixie
+        run: |
+          docker run --rm --platform linux/arm64 -v "$PWD:/w" -w /w debian:trixie sh -c '
+            apt-get update -q && apt-get install -y -q --no-install-recommends gcc make libc6-dev libgomp1 &&
+            make CFLAGS="-O2 -mcpu=cortex-a53 -Wall" && ls -la dome-zero'
+
+      - name: Package
+        run: |
+          mkdir -p dist/dome-zero
+          cp dome-zero package/* dist/dome-zero/
+          tar -czf dist/dome-zero.tar.gz -C dist/dome-zero .
+          echo "Built from ${GITHUB_SHA::7}. Install on the device: see the README." > dist/NOTES.md
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dome-zero
+          path: dist/dome-zero.tar.gz
+
+      - name: Publish the latest release
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete latest --yes --cleanup-tag 2>/dev/null || true
+          gh release create latest dist/dome-zero.tar.gz --target "$GITHUB_SHA" \
+            --title "Dome Zero (latest build)" --notes-file dist/NOTES.md
