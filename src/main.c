@@ -9,7 +9,7 @@
 // MOVIE defaults to the first .mp4 in ~/Videos/dome/. With the motion sensor, the view follows the device: hold it
 // up and look around. Keys: Fn + F/Z/X/C (arrows; F Z X C on their own too) look around, I / O zoom in / out,
 // G gyro on/off, R reset the view, A auto look-around (gyro off), space pause, B / N back / forward 10 s,
-// S snapshot, V record, D info, Q or Esc quit. --imu-map sets how the sensor's axes sit (see imu.h).
+// S snapshot, V record, D info, T dome tilt, H sound on the speaker or HDMI, Q or Esc quit. --imu-map sets how the sensor's axes sit (see imu.h).
 #include <dirent.h>
 #include <linux/input.h>
 #include <math.h>
@@ -26,7 +26,7 @@
 #include "imu.h"
 #include "video.h"
 
-#define VERSION "0.3.1"
+#define VERSION "0.3.2"
 #define PI 3.14159265f
 #define RAD (PI / 180)
 
@@ -177,6 +177,23 @@ static void save_tilt(float t) {
   FILE *f = fopen(p, "w");
   if (f) { fprintf(f, "%g\n", t); fclose(f); }
 }
+// Sound output (H), kept between runs like the tilt.
+static void sound_path(char *out, size_t n) {
+  const char *h = getenv("HOME");
+  snprintf(out, n, "%s/.config/dome-zero-sound", h ? h : "/tmp");
+}
+static int load_sound(void) {
+  char p[600]; sound_path(p, sizeof p);
+  FILE *f = fopen(p, "r"); char w[16] = "";
+  if (f) { if (fscanf(f, "%15s", w) != 1) w[0] = 0; fclose(f); }
+  return strcmp(w, "hdmi") ? SOUND_SPEAKER : SOUND_HDMI;
+}
+static void save_sound(int out) {
+  char p[600]; sound_path(p, sizeof p);
+  FILE *f = fopen(p, "w");
+  if (f) { fprintf(f, "%s\n", out == SOUND_HDMI ? "hdmi" : "speaker"); fclose(f); }
+}
+
 // Where an audience naturally looks in a dome with this tilt: up into a flat dome, straight ahead in a flying theatre.
 static float rest_pitch(float tilt) { return 25 * (1 - tilt / 90); }
 
@@ -237,7 +254,9 @@ int main(int argc, char **argv) {
 
   char path[1024];
   if (movie) snprintf(path, sizeof path, "%s", movie);
+  if (!headless) video_sound_set(load_sound());
   Video *vid = (movie || find_movie(path, sizeof path)) ? video_open(path, audio && !headless) : NULL;
+  double sound_flash_until = 0;
   if (!vid) {   // nothing to play: say how to fix it, then wait for a key
     font_draw(rgba, W, H, 10, 50, "DOME ZERO", 2, 235, 235, 235);
     font_draw(rgba, W, H, 10, 90, movie ? "CAN'T READ THAT MOVIE" : "NO MOVIE FOUND. PUT A DOMEMASTER", 1, 200, 200, 200);
@@ -310,6 +329,12 @@ int main(int argc, char **argv) {
           snprintf(flash, sizeof flash, "%s", TILTS[k].name); flash_until = t + 2; last_touch = t;
           break;
         }
+        case KEY_H:   // sound: the Cardputer's speaker (or headphones) <-> HDMI
+          if (!audio || headless) break;
+          video_sound_switch(vid);
+          save_sound(video_sound());
+          sound_flash_until = t + 2.5; flash_until = t + 2.5;
+          break;
         case KEY_A: autolook = !autolook; snprintf(flash, sizeof flash, "AUTO LOOK %s", autolook ? "ON" : "OFF"); flash_until = t + 1.5; break;
         case KEY_D: info = !info; break;
         case KEY_SPACE:
@@ -384,6 +409,10 @@ int main(int argc, char **argv) {
     // Labels go on a copy, so a paused frame doesn't collect them.
     static unsigned char shown[W * H * 4];
     memcpy(shown, rgba, sizeof shown);
+    if (t < sound_flash_until) {   // say where the sound actually went (HDMI falls back to the speaker if it can't)
+      const char *now = video_sound_name(vid);
+      snprintf(flash, sizeof flash, "SOUND %s", video_playing(vid) ? now : (video_sound() == SOUND_HDMI ? "HDMI" : "SPEAKER"));
+    }
     if (t < flash_until) font_draw(shown, W, H, (W - font_width(flash, 2)) / 2, H - 28, flash, 2, 235, 235, 235);
     if (enc_on(&rec))
       for (int y = 4; y < 12; y++)
@@ -396,7 +425,7 @@ int main(int argc, char **argv) {
     if (info) {
       char line[96], a[16], b[16];
       clock_str(a, sizeof a, video_pos(vid)); clock_str(b, sizeof b, video_duration(vid));
-      snprintf(line, sizeof line, "%s / %s  %s DECODE", a, b, video_decoder(vid));
+      snprintf(line, sizeof line, "%s / %s  %s DECODE  SOUND %s", a, b, video_decoder(vid), video_sound_name(vid));
       font_draw(shown, W, H, 4, 4, line, 1, 235, 235, 235);
       snprintf(line, sizeof line, "YAW %.0f PITCH %.0f FOV %.0f TILT %.0f%s%s KEY %d %s", yaw, pitch, fov, tilt,
                gyro ? " GYRO" : "", autolook && !gyro ? " AUTO" : "", last_key, VERSION);

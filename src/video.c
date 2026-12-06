@@ -9,6 +9,7 @@
 
 #include <alsa/asoundlib.h>
 #include <errno.h>
+#include <ctype.h>
 #include <fcntl.h>
 #include <pthread.h>
 #include <signal.h>
@@ -34,6 +35,8 @@ struct Video {
   pid_t vpid, apid;
   int vfd, afd;
   pthread_t athread;
+  volatile int switch_sound;      // the sound output was changed: reopen on the new one
+  char sound_name[16];            // where the sound is going now: SPEAKER, HDMI or OFF
   volatile int audio_live;        // the sound is playing and is the clock
   volatile double audio_clock;    // seconds of sound that have reached the speaker, this run
   double start_at;        // movie time of the first frame of this run
@@ -120,15 +123,82 @@ static pid_t start_decoder(Video *v, double at, int hw, int *fd) {
 
 #define RATE 48000
 
+// Where sound goes: the Cardputer's own speaker (or headphones, which its codec switches to by itself), or HDMI.
+static volatile int sound_out = SOUND_SPEAKER;
+
+static int try_pcm(snd_pcm_t **pcm, const char *name) {
+  for (int tries = 0; tries < 5; tries++) {   // the launcher's own sounds can hold the device for a moment
+    *pcm = NULL;
+    const int e = snd_pcm_open(pcm, name, SND_PCM_STREAM_PLAYBACK, 0);
+    if (e == 0) {
+      if (snd_pcm_set_params(*pcm, SND_PCM_FORMAT_S16_LE, SND_PCM_ACCESS_RW_INTERLEAVED, 2, RATE, 1, 120000) == 0) {
+        fprintf(stderr, "dome-zero: sound on %s\n", name);
+        return 1;
+      }
+      snd_pcm_close(*pcm); *pcm = NULL;
+      return 0;
+    }
+    if (e != -EBUSY) return 0;
+    usleep(200000);
+  }
+  return 0;
+}
+
+// Opens the chosen output. ALSA's "default" is card 0, which on some images is the HDMI port, so the cards are
+// picked by name instead. DOME_AUDIO=<alsa device> overrides it all. Returns the output opened, or -1.
+static int open_sound(snd_pcm_t **pcm, int out) {
+  const char *want = getenv("DOME_AUDIO");
+  if (want && *want && try_pcm(pcm, want)) return out;
+  for (int card = 0; card < 8; card++) {
+    char path[64], id[64] = "";
+    snprintf(path, sizeof path, "/proc/asound/card%d/id", card);
+    FILE *f = fopen(path, "r");
+    if (!f) continue;
+    if (!fgets(id, sizeof id, f)) id[0] = 0;
+    fclose(f);
+    id[strcspn(id, "\r\n")] = 0;
+    char low[64];
+    size_t i = 0;
+    for (; id[i] && i < sizeof low - 1; i++) low[i] = (char)tolower((unsigned char)id[i]);
+    low[i] = 0;
+    if (!id[0] || (strstr(low, "hdmi") != NULL) != (out == SOUND_HDMI)) continue;
+    static const char *kinds[] = { "default", "plughw", "hdmi" };
+    for (int k = 0; k < 3; k++) {
+      char name[96];
+      snprintf(name, sizeof name, "%s:CARD=%s", kinds[k], id);
+      if (try_pcm(pcm, name)) return out;
+    }
+  }
+  return out == SOUND_SPEAKER && try_pcm(pcm, "default") ? out : -1;
+}
+
+static void set_name(Video *v, int out) {
+  snprintf(v->sound_name, sizeof v->sound_name, "%s", out == SOUND_HDMI ? "HDMI" : out == SOUND_SPEAKER ? "SPEAKER" : "OFF");
+}
+
+void video_sound_set(int out) { sound_out = out == SOUND_HDMI ? SOUND_HDMI : SOUND_SPEAKER; }
+int video_sound(void) { return sound_out; }
+
+const char *video_sound_switch(Video *v) {
+  sound_out = sound_out == SOUND_HDMI ? SOUND_SPEAKER : SOUND_HDMI;
+  if (v && v->athread && v->audio_live) { v->switch_sound = 1; return sound_out == SOUND_HDMI ? "HDMI" : "SPEAKER"; }
+  return sound_out == SOUND_HDMI ? "HDMI" : "SPEAKER";   // takes effect when playing starts
+}
+
+const char *video_sound_name(const Video *v) { return v && v->sound_name[0] ? v->sound_name : "OFF"; }
+
 static void *audio_player(void *arg) {
   Video *v = arg;
   snd_pcm_t *pcm = NULL;
-  if (snd_pcm_open(&pcm, "default", SND_PCM_STREAM_PLAYBACK, 0) < 0 ||
-      snd_pcm_set_params(pcm, SND_PCM_FORMAT_S16_LE, SND_PCM_ACCESS_RW_INTERLEAVED, 2, RATE, 1, 120000) < 0) {
+  int out = open_sound(&pcm, sound_out);
+  if (out < 0 && sound_out == SOUND_HDMI) out = open_sound(&pcm, SOUND_SPEAKER);   // nothing on HDMI: the speaker
+  if (out < 0) {
+    set_name(v, -1);
     fprintf(stderr, "dome-zero: no sound device, timing by the system clock\n");
-    if (pcm) snd_pcm_close(pcm);
     return NULL;
   }
+  set_name(v, out);
+  v->switch_sound = 0;
   static int16_t buf[2 * 1024];
   long written = 0;   // frames handed to ALSA this run
   v->audio_clock = 0;
@@ -145,6 +215,24 @@ static void *audio_player(void *arg) {
     if (frames == 0) break;   // end of the soundtrack
     long off = 0;
     while (off < frames && !v->stop) {
+      if (v->switch_sound) {   // move to the other output without losing the place
+        v->switch_sound = 0;
+        snd_pcm_sframes_t queued = 0;
+        if (snd_pcm_delay(pcm, &queued) < 0 || queued < 0) queued = 0;
+        snd_pcm_drop(pcm);
+        snd_pcm_close(pcm);
+        pcm = NULL;
+        written -= queued;   // dropped before they were heard: the clock carries on from what was heard
+        int now_out = open_sound(&pcm, sound_out);
+        if (now_out < 0) {   // that output can't be opened: back to the one that worked
+          fprintf(stderr, "dome-zero: can't play sound on %s\n", sound_out == SOUND_HDMI ? "HDMI" : "the speaker");
+          now_out = open_sound(&pcm, out);
+          sound_out = out;
+        }
+        if (now_out < 0) break;
+        out = now_out;
+        set_name(v, out);
+      }
       snd_pcm_sframes_t w = snd_pcm_writei(pcm, buf + 2 * off, frames - off);
       if (w < 0) { w = snd_pcm_recover(pcm, (int)w, 1); if (w < 0) break; continue; }
       off += w;
@@ -153,10 +241,13 @@ static void *audio_player(void *arg) {
       if (snd_pcm_delay(pcm, &delay) < 0) delay = 0;
       v->audio_clock = (double)(written - delay) / RATE;
     }
+    if (!pcm) break;   // lost the sound device while switching
   }
   v->audio_live = 0;   // ended or stopped: the frames go back to the system clock
-  if (v->stop) snd_pcm_drop(pcm); else snd_pcm_drain(pcm);
-  snd_pcm_close(pcm);
+  if (pcm) {
+    if (v->stop) snd_pcm_drop(pcm); else snd_pcm_drain(pcm);
+    snd_pcm_close(pcm);
+  }
   return NULL;
 }
 

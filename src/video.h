@@ -19,3 +19,10 @@ int video_ended(Video *v);              // played to the end since the last star
 // The newest frame (Y plane then U and V at half size), or NULL before the first one. Valid until the next call.
 const uint8_t *video_frame(Video *v);
 void video_close(Video *v);
+
+// Sound output: the Cardputer's speaker (headphones too, when plugged in) or HDMI.
+enum { SOUND_SPEAKER = 0, SOUND_HDMI = 1 };
+void video_sound_set(int out);                 // before playing: the output to start on
+int video_sound(void);                         // the output chosen
+const char *video_sound_switch(Video *v);      // to the other output, while playing too; returns its name
+const char *video_sound_name(const Video *v);  // where sound is actually going: SPEAKER, HDMI or OFF

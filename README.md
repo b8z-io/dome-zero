@@ -39,6 +39,10 @@ someone new takes it, sitting a different way, they point it ahead of them and p
 **Space** pause · **B** / **N** back / forward 10 s · **S** snapshot · **V** record · **D** info · **Q** or **Esc**
 quit.
 
+**Sound:** **H** switches the soundtrack between the Cardputer's speaker and HDMI, while it plays, and remembers
+the choice. Headphones in the 3.5 mm jack take over from the speaker by themselves. If HDMI has nowhere to play,
+it stays on the speaker. **D** shows where the sound is going. `DOME_AUDIO=<ALSA device>` picks any device by hand.
+
 **Dome tilt:** **T** steps through how the dome is hung, and the choice is kept for next time:
 
 - **0°, a planetarium:** the zenith is straight overhead.
